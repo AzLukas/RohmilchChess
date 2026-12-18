@@ -394,7 +394,7 @@ function outTopic() { return TOPIC + room + (role === "host" ? "-g" : "-h"); }
 function send(obj) {
   if (!role) return;
   obj.from = myId;
-  fetch(RELAY + outTopic() + "/publish?message=" + encodeURIComponent(JSON.stringify(obj)), { cache: "no-store" })
+  fetch(RELAY + outTopic() + "/publish?message=" + encodeURIComponent(JSON.stringify(obj)), { mode: "no-cors" })
     .catch(() => info("Senden fehlgeschlagen – Internet prüfen"));
 }
 
