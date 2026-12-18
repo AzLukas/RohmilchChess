@@ -4,7 +4,6 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>Rohmilch Chess</title>
-<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <style>
   :root {
     --light: #eeeed2; --dark: #769656; --bg: #1e1f22; --panel: #2b2d31;
@@ -156,12 +155,8 @@ import { Chess } from "https://cdn.jsdelivr.net/npm/chess.js@1.0.0/+esm";
 
 const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
 const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
-const TOPIC = "rohmilchchess/v1/";
-const BROKERS = [
-  "wss://broker.emqx.io:8084/mqtt",
-  "wss://broker.hivemq.com:8884/mqtt",
-  "wss://test.mosquitto.org:8081/mqtt",
-];
+const RELAY = "https://ntfy.sh/";
+const TOPIC = "rohmilchchess-v1-";
 
 const game = new Chess();
 let mode = null;          // "local" | "online"
@@ -172,7 +167,7 @@ let lastMove = null;
 let gameOver = false;
 
 // online state
-let client = null, role = null, room = null, connected = false;
+let es = null, role = null, room = null, connected = false;
 let peerId = null;                          // host: id of the accepted guest
 const myId = Math.random().toString(36).slice(2, 10);
 let helloTimer = null, lastSeen = 0, aliveTimer = null;
@@ -352,7 +347,7 @@ function startGame(m, color = "w") {
 
 function goHome() {
   if (mode && !gameOver && game.history().length && !confirm("Partie verlassen?")) return;
-  if (client) { try { send({ type: "bye" }); client.end(true); } catch {} }
+  if (es) { try { if (connected) send({ type: "bye" }); es.close(); } catch {} }
   location.href = location.pathname;   // clean URL, back to menu
 }
 
@@ -393,51 +388,34 @@ function randCode() {
 }
 function info(t) { $("info").textContent = t; }
 
-function inTopic()  { return TOPIC + room + (role === "host" ? "/toHost" : "/toGuest"); }
-function outTopic() { return TOPIC + room + (role === "host" ? "/toGuest" : "/toHost"); }
+function inTopic()  { return TOPIC + room + (role === "host" ? "-h" : "-g"); }
+function outTopic() { return TOPIC + room + (role === "host" ? "-g" : "-h"); }
 
 function send(obj) {
-  if (!client) return;
+  if (!role) return;
   obj.from = myId;
-  client.publish(outTopic(), JSON.stringify(obj), { qos: 1 });
+  fetch(RELAY + outTopic(), { method: "POST", body: JSON.stringify(obj) })
+    .catch(() => info("Senden fehlgeschlagen – Internet prüfen"));
 }
 
-function tryBroker(url) {
-  return new Promise((resolve, reject) => {
-    const c = mqtt.connect(url, {
-      clientId: "rc_" + myId, clean: true, connectTimeout: 7000, reconnectPeriod: 0, keepalive: 20,
-    });
-    const fail = e => { try { c.end(true); } catch {} reject(e); };
-    const t = setTimeout(() => fail(new Error("timeout")), 8000);
-    c.once("connect", () => { clearTimeout(t); resolve({ c, url }); });
-    c.once("error", e => { clearTimeout(t); fail(e); });
-  });
-}
-
-async function connectRelay(code, asRole) {
+function connectRelay(code, asRole) {
   room = code; role = asRole;
-  // Host and guest must use the same broker: the host tries them in order and
-  // puts the broker index in the code link; guests use that index.
-  const params = new URLSearchParams(location.search);
-  const forced = params.has("b") ? Number(params.get("b")) : null;
-  const order = forced !== null && BROKERS[forced] ? [forced] : BROKERS.map((_, i) => i);
-  for (const i of order) {
-    try {
-      info("Verbinde mit Server…");
-      const { c } = await tryBroker(BROKERS[i]);
-      client = c;
-      client.options.reconnectPeriod = 2000;     // auto-reconnect from now on
-      client.on("message", (_t, payload) => {
-        let d; try { d = JSON.parse(payload.toString()); } catch { return; }
-        onData(d);
-      });
-      client.on("reconnect", () => info("Verbindung unterbrochen, versuche erneut…"));
-      client.on("connect", () => { client.subscribe(inTopic(), { qos: 1 }); if (connected) info("Verbunden ✔"); });
-      await new Promise(res => client.subscribe(inTopic(), { qos: 1 }, res));
-      return i;
-    } catch (e) { /* try next broker */ }
-  }
-  throw new Error("Kein Server erreichbar");
+  info("Verbinde mit Server…");
+  return new Promise((resolve, reject) => {
+    let opened = false;
+    es = new EventSource(RELAY + inTopic() + "/sse");
+    const t = setTimeout(() => { if (!opened) { es.close(); reject(new Error("Kein Server erreichbar")); } }, 10000);
+    es.onopen = () => {
+      if (!opened) { opened = true; clearTimeout(t); resolve(); }
+      else if (connected) { info("Verbunden ✔"); if (role === "guest") send({ type: "hello" }); }
+    };
+    es.onerror = () => { if (opened) info("Verbindung unterbrochen, versuche erneut…"); };
+    es.onmessage = ev => {
+      let m, d;
+      try { m = JSON.parse(ev.data); if (m.event !== "message") return; d = JSON.parse(m.message); } catch { return; }
+      onData(d);
+    };
+  });
 }
 
 function markAlive() {
@@ -445,8 +423,8 @@ function markAlive() {
   if (!aliveTimer) aliveTimer = setInterval(() => {
     if (!connected) return;
     send({ type: "ping" });
-    if (Date.now() - lastSeen > 25000) info("Freund scheint offline zu sein…");
-  }, 8000);
+    if (Date.now() - lastSeen > 75000) info("Freund scheint offline zu sein…");
+  }, 30000);
 }
 
 function fullState(yourColor) {
@@ -518,8 +496,8 @@ $("btnHost").onclick = async () => {
   $("btnHost").disabled = true;
   const code = randCode();
   try {
-    const b = await connectRelay(code, "host");
-    const url = location.origin + location.pathname + "?join=" + code + "&b=" + b;
+    await connectRelay(code, "host");
+    const url = location.origin + location.pathname + "?join=" + code;
     $("shareLink").value = url;
     $("bigCode").textContent = code;
     $("share").classList.remove("hidden");
@@ -553,7 +531,7 @@ async function join(code) {
         return;
       }
       send({ type: "hello" });
-    }, 2000);
+    }, 3000);
   } catch (e) {
     $("status").textContent = "Verbindung fehlgeschlagen";
     info("Fehler: " + e.message + ". Prüf deine Internetverbindung.");
