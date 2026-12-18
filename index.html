@@ -4,6 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>Rohmilch Chess</title>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
+<script src="firebase-config.js"></script>
 <style>
   :root {
     --light: #eeeed2; --dark: #769656; --bg: #1e1f22; --panel: #2b2d31;
@@ -120,7 +123,7 @@
         <button class="primary" id="btnCopy">Link kopieren</button>
         <button id="btnShare">Teilen</button>
       </div>
-      <div class="small" style="margin-top:6px">Lass diese Seite offen, bis dein Freund beigetreten ist.</div>
+      <div class="small" style="margin-top:6px">Sobald dein Freund beitritt, geht es los.</div>
     </div>
 
     <div class="card hidden" id="controls">
@@ -155,8 +158,6 @@ import { Chess } from "https://cdn.jsdelivr.net/npm/chess.js@1.0.0/+esm";
 
 const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
 const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
-const RELAY = "https://ntfy.sh/";
-const TOPIC = "rohmilchchess-v1-";
 
 const game = new Chess();
 let mode = null;          // "local" | "online"
@@ -166,11 +167,17 @@ let selected = null;
 let lastMove = null;
 let gameOver = false;
 
-// online state
-let es = null, role = null, room = null, connected = false;
-let peerId = null;                          // host: id of the accepted guest
-const myId = Math.random().toString(36).slice(2, 10);
-let helloTimer = null, lastSeen = 0, aliveTimer = null;
+// ---------- online state ----------
+let db = null, gameRef = null, code = null, isHost = false;
+let round = -1, movesRef = null, resultRef = null;
+let friendOnline = false;
+const myId = (() => {
+  try {
+    let id = localStorage.getItem("rc_id");
+    if (!id) { id = Math.random().toString(36).slice(2, 12); localStorage.setItem("rc_id", id); }
+    return id;
+  } catch { return Math.random().toString(36).slice(2, 12); }
+})();
 
 const $ = id => document.getElementById(id);
 const boardEl = $("board");
@@ -233,7 +240,11 @@ function addCoord(el, cls, txt) {
 function renderPlayers() {
   const bottom = bottomColor(), top = bottom === "w" ? "b" : "w";
   const colName = c => (c === "w" ? "Weiß" : "Schwarz");
-  const name = c => mode === "online" ? `${c === myColor ? "Du" : "Freund"} (${colName(c)})` : colName(c);
+  const name = c => {
+    if (mode !== "online") return colName(c);
+    if (c === myColor) return `Du (${colName(c)})`;
+    return `Freund (${colName(c)})${friendOnline ? "" : " – offline"}`;
+  };
   $("botName").textContent = name(bottom);
   $("topName").textContent = name(top);
   const playing = mode && !gameOver;
@@ -274,9 +285,11 @@ function renderStatus() {
   if (game.isThreefoldRepetition()) { endGame("Remis durch dreifache Wiederholung."); return; }
   if (game.isInsufficientMaterial()) { endGame("Remis – zu wenig Material."); return; }
   if (game.isDraw()) { endGame("Remis (50-Züge-Regel)."); return; }
-  let s = mode === "online"
-    ? (game.turn() === myColor ? "Du bist am Zug" : "Freund ist am Zug…")
-    : `${game.turn() === "w" ? "Weiß" : "Schwarz"} ist am Zug`;
+  let s;
+  if (mode === "online") {
+    if (!bothJoined) s = "Warte auf Freund…";
+    else s = game.turn() === myColor ? "Du bist am Zug" : "Freund ist am Zug…";
+  } else s = `${game.turn() === "w" ? "Weiß" : "Schwarz"} ist am Zug`;
   if (game.inCheck()) s += " – Schach!";
   $("status").textContent = s;
 }
@@ -289,9 +302,10 @@ function endGame(text) {
 }
 
 // ---------- Input ----------
+let bothJoined = false;
 function canMoveNow() {
   if (!mode || gameOver) return false;
-  if (mode === "online") return connected && game.turn() === myColor;
+  if (mode === "online") return bothJoined && game.turn() === myColor;
   return true;
 }
 
@@ -302,8 +316,8 @@ function onSquare(sq) {
     const mv = game.moves({ square: selected, verbose: true }).filter(m => m.to === sq);
     if (mv.length) {
       const from = selected;
-      if (mv.some(m => m.promotion)) askPromotion(game.turn(), p => doMove(from, sq, p, true));
-      else doMove(from, sq, undefined, true);
+      if (mv.some(m => m.promotion)) askPromotion(game.turn(), p => playMove(from, sq, p));
+      else playMove(from, sq, null);
       return;
     }
   }
@@ -322,44 +336,58 @@ function askPromotion(color, cb) {
   $("promo").classList.remove("hidden");
 }
 
-function doMove(from, to, promotion, local) {
+function applyMove(from, to, promotion) {
   let m;
-  try { m = game.move({ from, to, promotion }); } catch { return false; }
+  try { m = game.move({ from, to, promotion: promotion || undefined }); } catch { return false; }
   lastMove = { from: m.from, to: m.to };
   selected = null;
-  if (local && mode === "online") send({ type: "move", from, to, promotion, ply: game.history().length });
-  render();
   return true;
 }
 
-// ---------- Game setup ----------
-function startGame(m, color = "w") {
-  mode = m; myColor = color; game.reset();
-  selected = null; lastMove = null; gameOver = false; flipped = false;
+function playMove(from, to, promotion) {
+  if (mode === "online") {
+    const ply = game.history().length;
+    if (!applyMove(from, to, promotion)) return;
+    render();
+    // the move's index is its key, so both sides keep the same order
+    movesRef.child(String(ply).padStart(4, "0")).set({ f: from, t: to, p: promotion || "" })
+      .catch(e => info("Zug konnte nicht gespeichert werden: " + e.message));
+  } else {
+    if (applyMove(from, to, promotion)) render();
+  }
+}
+
+// ---------- Screens ----------
+function showGameUI(online) {
   $("menu").classList.add("hidden");
-  $("share").classList.add("hidden");
   $("controls").classList.remove("hidden");
   $("btnHome").classList.remove("hidden");
+  $("chat").classList.toggle("hidden", !online);
+}
+
+function resetBoard() {
+  game.reset(); selected = null; lastMove = null; gameOver = false;
   $("btnResign").disabled = false;
-  $("chat").classList.toggle("hidden", m !== "online");
-  render();
+}
+
+function startLocal() {
+  mode = "local"; myColor = "w"; flipped = false;
+  resetBoard(); showGameUI(false); render();
 }
 
 function goHome() {
   if (mode && !gameOver && game.history().length && !confirm("Partie verlassen?")) return;
-  if (es) { try { if (connected) send({ type: "bye" }); es.close(); } catch {} }
-  location.href = location.pathname;   // clean URL, back to menu
+  location.href = location.pathname;
 }
 
-$("btnLocal").onclick = () => startGame("local");
+$("btnLocal").onclick = startLocal;
 $("btnFlip").onclick = () => { flipped = !flipped; render(); };
 $("btnHome").onclick = goHome;
 
 $("btnResign").onclick = () => {
   if (gameOver || !confirm("Wirklich aufgeben?")) return;
   if (mode === "online") {
-    send({ type: "resign" });
-    endGame("Du hast aufgegeben. Freund gewinnt.");
+    resultRef.set({ type: "resign", by: myColor });
   } else {
     const t = game.turn() === "w";
     endGame(`${t ? "Weiß" : "Schwarz"} gibt auf. ${t ? "Schwarz" : "Weiß"} gewinnt.`);
@@ -368,176 +396,152 @@ $("btnResign").onclick = () => {
 
 $("btnRematch").onclick = () => {
   if (mode === "online") {
-    if (!connected) return;
+    if (!bothJoined) return;
     if (!gameOver && !confirm("Laufende Partie abbrechen und neu starten?")) return;
-    const newColor = myColor === "w" ? "b" : "w";
-    send({ type: "rematch", yourColor: myColor });
-    startGame("online", newColor);
-    addChat("System", "Neue Partie – Farben getauscht.");
+    // next round, colors swap
+    gameRef.child("round").transaction(r => (r || 0) + 1);
   } else {
     if (!gameOver && game.history().length && !confirm("Neue Partie starten?")) return;
-    startGame("local");
+    startLocal();
   }
 };
 
-// ---------- Online (MQTT relay) ----------
+// ---------- Online (Firebase Realtime Database) ----------
+function info(t) { $("info").textContent = t; }
+
+function initFirebase() {
+  if (db) return true;
+  const cfg = window.FIREBASE_CONFIG;
+  if (!window.firebase || !cfg || !cfg.databaseURL || cfg.databaseURL.includes("DEIN")) {
+    info("Firebase ist noch nicht eingerichtet: trag deine Daten in firebase-config.js ein.");
+    return false;
+  }
+  firebase.initializeApp(cfg);
+  db = firebase.database();
+  return true;
+}
+
 function randCode() {
   const a = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; let s = "";
   for (let i = 0; i < 6; i++) s += a[Math.floor(Math.random() * a.length)];
   return s;
 }
-function info(t) { $("info").textContent = t; }
 
-function inTopic()  { return TOPIC + room + (role === "host" ? "-h" : "-g"); }
-function outTopic() { return TOPIC + room + (role === "host" ? "-g" : "-h"); }
+// host plays white in even rounds, black in odd rounds
+function colorFor(host, r) { return (host === (r % 2 === 0)) ? "w" : "b"; }
 
-function send(obj) {
-  if (!role) return;
-  obj.from = myId;
-  const url = RELAY + outTopic() + "/publish?message=" + encodeURIComponent(JSON.stringify(obj)) + "&_=" + Date.now() + Math.random();
-  // a plain image request works even where scripts may not fetch other sites
-  const img = new Image();
-  img.referrerPolicy = "no-referrer";
-  img.src = url;
-}
+function enterGame(c, host) {
+  code = c; isHost = host; mode = "online";
+  gameRef = db.ref("games/" + code);
+  showGameUI(true);
+  $("shareLink").value = location.origin + location.pathname + "?join=" + code;
+  $("bigCode").textContent = code;
+  resetBoard(); render();
 
-function connectRelay(code, asRole) {
-  room = code; role = asRole;
-  info("Verbinde mit Server…");
-  return new Promise((resolve, reject) => {
-    let opened = false;
-    es = new EventSource(RELAY + inTopic() + "/sse");
-    const t = setTimeout(() => { if (!opened) { es.close(); reject(new Error("Kein Server erreichbar")); } }, 10000);
-    es.onopen = () => {
-      if (!opened) { opened = true; clearTimeout(t); resolve(); }
-      else if (connected) { info("Verbunden ✔"); if (role === "guest") send({ type: "hello" }); }
-    };
-    es.onerror = () => { if (opened) info("Verbindung unterbrochen, versuche erneut…"); };
-    es.onmessage = ev => {
-      let m, d;
-      try { m = JSON.parse(ev.data); if (m.event !== "message") return; d = JSON.parse(m.message); } catch { return; }
-      onData(d);
-    };
+  // presence
+  const me = gameRef.child("online/" + myId);
+  db.ref(".info/connected").on("value", snap => {
+    if (snap.val() === true) {
+      me.onDisconnect().remove();
+      me.set(true);
+      info("Verbunden mit Server ✔");
+    } else info("Keine Verbindung zum Server…");
+  });
+
+  gameRef.on("value", snap => {
+    const g = snap.val();
+    if (!g) return;
+    const other = isHost ? g.guest : g.host;
+    bothJoined = !!(g.host && g.guest);
+    friendOnline = !!(other && g.online && g.online[other]);
+    const r = g.round || 0;
+    if (r !== round) switchRound(r);
+    $("share").classList.toggle("hidden", !(isHost && !bothJoined));
+    render();
+  });
+
+  // chat
+  gameRef.child("chat").limitToLast(50).on("child_added", snap => {
+    const m = snap.val(); if (!m) return;
+    addChat(m.id === myId ? "Du" : "Freund", String(m.text || "").slice(0, 200));
   });
 }
 
-function markAlive() {
-  lastSeen = Date.now();
-  if (!aliveTimer) aliveTimer = setInterval(() => {
-    if (!connected) return;
-    send({ type: "ping" });
-    if (Date.now() - lastSeen > 75000) info("Freund scheint offline zu sein…");
-  }, 30000);
-}
+function switchRound(r) {
+  if (movesRef) movesRef.off();
+  if (resultRef) resultRef.off();
+  const first = round === -1;
+  round = r;
+  myColor = colorFor(isHost, r);
+  flipped = false;
+  resetBoard();
+  if (!first) addChat("System", `Neue Partie – du spielst ${myColor === "w" ? "Weiß" : "Schwarz"}.`);
+  else addChat("System", `Du spielst ${myColor === "w" ? "Weiß" : "Schwarz"}.`);
 
-function fullState(yourColor) {
-  return { type: "state", pgn: game.pgn(), yourColor, gameOver, statusText: gameOver ? $("status").textContent : "" };
-}
+  const rRef = gameRef.child("rounds/" + r);
+  movesRef = rRef.child("moves");
+  resultRef = rRef.child("result");
 
-function applyState(d) {
-  const keepChat = $("chatlog").innerHTML;
-  startGame("online", d.yourColor === "w" ? "w" : "b");
-  $("chatlog").innerHTML = keepChat;
-  if (d.pgn) {
-    try { game.loadPgn(d.pgn); } catch {}
-    const h = game.history({ verbose: true });
-    lastMove = h.length ? { from: h[h.length - 1].from, to: h[h.length - 1].to } : null;
-  }
+  movesRef.on("child_added", snap => {
+    const idx = parseInt(snap.key, 10);
+    if (idx < game.history().length) return;       // own move, already on the board
+    const m = snap.val();
+    if (idx === game.history().length && applyMove(m.f, m.t, m.p)) render();
+  });
+  resultRef.on("value", snap => {
+    const res = snap.val();
+    if (res && res.type === "resign") {
+      endGame(res.by === myColor ? "Du hast aufgegeben. Freund gewinnt." : "Dein Freund hat aufgegeben – du gewinnst! 🎉");
+    }
+  });
   render();
 }
 
-function onData(d) {
-  if (!d || typeof d !== "object" || d.from === myId) return;
-  if (role === "host") {
-    if (d.type === "hello") {
-      peerId = d.from;   // newest guest takes the seat (e.g. friend reloaded the page)
-      const firstTime = !connected;
-      connected = true; markAlive(); info("Verbunden ✔");
-      if (firstTime && mode !== "online") {
-        startGame("online", "w");
-        addChat("System", "Freund ist beigetreten. Du spielst Weiß.");
-      } else {
-        addChat("System", "Freund ist (wieder) da.");
-      }
-      send(fullState(myColor === "w" ? "b" : "w"));
-      return;
-    }
-    if (d.from !== peerId) return;          // ignore strangers
-  } else {
-    if (d.type === "state") {
-      clearInterval(helloTimer); helloTimer = null;
-      const first = !connected;
-      connected = true; markAlive(); info("Verbunden ✔");
-      applyState(d);
-      if (first) addChat("System", `Verbunden. Du spielst ${myColor === "w" ? "Weiß" : "Schwarz"}.`);
-      if (d.gameOver) endGame(d.statusText || "Partie beendet.");
-      return;
-    }
-  }
-  lastSeen = Date.now();
-  if (d.type === "move") {
-    if (d.ply === game.history().length) return;   // already have it (duplicate)
-    if (!doMove(d.from_sq ?? d.from, d.to, d.promotion, false)) {
-      // out of sync – guest asks host for full state
-      if (role === "guest") send({ type: "hello" });
-    }
-  }
-  else if (d.type === "resign") endGame("Dein Freund hat aufgegeben – du gewinnst! 🎉");
-  else if (d.type === "rematch") { startGame("online", d.yourColor === "w" ? "w" : "b"); addChat("System", "Neue Partie – Farben getauscht."); }
-  else if (d.type === "chat") addChat("Freund", String(d.text).slice(0, 200));
-  else if (d.type === "bye") { info("Freund hat das Spiel verlassen."); addChat("System", "Freund hat das Spiel verlassen."); }
-}
-
-// "from" is used for the sender id, so moves carry the square in from_sq
-const _send = send;
-send = function (obj) {
-  if (obj.type === "move") { obj = { ...obj, from_sq: obj.from }; delete obj.from; }
-  _send(obj);
-};
-
 $("btnHost").onclick = async () => {
+  if (!initFirebase()) return;
   $("btnHost").disabled = true;
-  const code = randCode();
+  info("Erstelle Spiel…");
   try {
-    await connectRelay(code, "host");
-    const url = location.origin + location.pathname + "?join=" + code;
+    let c, ok = false;
+    for (let i = 0; i < 5 && !ok; i++) {
+      c = randCode();
+      const res = await db.ref("games/" + c).transaction(cur => cur ? undefined : {
+        host: myId, guest: "", round: 0, created: firebase.database.ServerValue.TIMESTAMP,
+      });
+      ok = res.committed;
+    }
+    if (!ok) throw new Error("Kein freier Code gefunden");
+    try { localStorage.setItem("rc_last", c); } catch {}
+    const url = location.origin + location.pathname + "?join=" + c;
     $("shareLink").value = url;
-    $("bigCode").textContent = code;
-    $("share").classList.remove("hidden");
-    $("menu").classList.add("hidden");
-    $("btnHome").classList.remove("hidden");
-    $("status").textContent = "Warte auf Freund…";
-    info("Server verbunden – warte auf Freund");
+    $("bigCode").textContent = c;
+    history.replaceState(null, "", "?game=" + c);   // reload brings you back in
+    enterGame(c, true);
   } catch (e) {
-    info("Fehler: " + e.message + ". Prüf deine Internetverbindung.");
+    info("Fehler: " + e.message);
     $("btnHost").disabled = false;
   }
 };
 
-async function join(code) {
-  code = code.trim().toUpperCase();
-  if (!/^[A-Z0-9]{6}$/.test(code)) { info("Der Code hat 6 Zeichen."); return; }
-  $("menu").classList.add("hidden");
-  $("btnHome").classList.remove("hidden");
-  $("status").textContent = "Verbinde mit Freund…";
+async function join(c) {
+  c = c.trim().toUpperCase();
+  if (!/^[A-Z0-9]{6}$/.test(c)) { info("Der Code hat 6 Zeichen."); return; }
+  if (!initFirebase()) return;
+  info("Suche Spiel " + c + "…");
   try {
-    await connectRelay(code, "guest");
-    info("Suche Spiel " + code + "…");
-    send({ type: "hello" });
-    let tries = 0;
-    helloTimer = setInterval(() => {
-      if (connected) { clearInterval(helloTimer); return; }
-      if (++tries > 10) {
-        clearInterval(helloTimer);
-        $("status").textContent = "Spiel nicht gefunden";
-        info("Ist der Code richtig und hat dein Freund die Seite noch offen?");
-        return;
-      }
-      send({ type: "hello" });
-    }, 3000);
+    const snap = await db.ref("games/" + c).get();
+    const g = snap.val();
+    if (!g) { info("Spiel " + c + " nicht gefunden. Ist der Code richtig?"); return; }
+    if (g.host === myId) { history.replaceState(null, "", "?game=" + c); enterGame(c, true); return; }
+    if (g.guest && g.guest !== myId) { info("Dieses Spiel ist schon voll."); return; }
+    if (!g.guest) {
+      const res = await db.ref("games/" + c + "/guest").transaction(cur => (!cur || cur === myId) ? myId : undefined);
+      if (!res.committed) { info("Dieses Spiel ist schon voll."); return; }
+    }
+    history.replaceState(null, "", "?game=" + c);
+    enterGame(c, false);
   } catch (e) {
-    $("status").textContent = "Verbindung fehlgeschlagen";
-    info("Fehler: " + e.message + ". Prüf deine Internetverbindung.");
+    info("Fehler: " + e.message);
   }
 }
 $("btnJoin").onclick = () => join($("joinCode").value);
@@ -553,8 +557,6 @@ $("btnShare").onclick = async () => {
   else $("btnCopy").click();
 };
 
-window.addEventListener("pagehide", () => { if (connected) send({ type: "bye" }); });
-
 // ---------- Chat ----------
 function addChat(who, text) {
   const d = document.createElement("div");
@@ -563,15 +565,20 @@ function addChat(who, text) {
   $("chatlog").appendChild(d); $("chatlog").scrollTop = 1e9;
 }
 function sendChat() {
-  const t = $("chatInput").value.trim(); if (!t) return;
-  send({ type: "chat", text: t }); addChat("Du", t); $("chatInput").value = "";
+  const t = $("chatInput").value.trim(); if (!t || !gameRef) return;
+  gameRef.child("chat").push({ id: myId, text: t.slice(0, 200) });
+  $("chatInput").value = "";
 }
 $("btnSend").onclick = sendChat;
 $("chatInput").addEventListener("keydown", e => { if (e.key === "Enter") sendChat(); });
 
 // ---------- Init ----------
 const params = new URLSearchParams(location.search);
-if (params.get("join")) { $("joinCode").value = params.get("join").toUpperCase(); join(params.get("join")); }
+const pc = params.get("join") || params.get("game");
+if (pc) { $("joinCode").value = pc.toUpperCase(); join(pc); }
+else if (!window.FIREBASE_CONFIG || String(window.FIREBASE_CONFIG.databaseURL || "").includes("DEIN")) {
+  info("Online-Modus: Firebase noch nicht eingerichtet (siehe README).");
+}
 render();
 </script>
 </body>
