@@ -394,8 +394,11 @@ function outTopic() { return TOPIC + room + (role === "host" ? "-g" : "-h"); }
 function send(obj) {
   if (!role) return;
   obj.from = myId;
-  fetch(RELAY + outTopic() + "/publish?message=" + encodeURIComponent(JSON.stringify(obj)), { mode: "no-cors" })
-    .catch(() => info("Senden fehlgeschlagen – Internet prüfen"));
+  const url = RELAY + outTopic() + "/publish?message=" + encodeURIComponent(JSON.stringify(obj)) + "&_=" + Date.now() + Math.random();
+  // a plain image request works even where scripts may not fetch other sites
+  const img = new Image();
+  img.referrerPolicy = "no-referrer";
+  img.src = url;
 }
 
 function connectRelay(code, asRole) {
