@@ -193,9 +193,9 @@
 
   /* ---------- result: the milk splash ---------- */
   #result {
-    position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 18px;
-    background: rgba(22,22,22,.55);
+    position: fixed; inset: 0; z-index: 42; display: grid; place-items: center; padding: 18px;
   }
+  #resultVeil { position: fixed; inset: 0; z-index: 40; background: rgba(22,22,22,.55); }
   .rcard { position: relative; width: min(420px, 100%); text-align: center; padding: 26px 20px 20px; overflow: visible; }
   .rcard .splash { position: absolute; left: -14px; right: -14px; top: -34px; height: 70px; pointer-events: none; }
   .rcard .big { font-size: 64px; line-height: 1; margin-top: 8px; }
@@ -363,6 +363,7 @@
   </section>
 </main>
 
+<div id="resultVeil" class="hidden"></div>
 <div id="result" class="hidden"></div>
 <div id="drops" class="drops"></div>
 <div id="promo" class="veil hidden"><div id="promoBox"></div></div>
@@ -498,6 +499,7 @@ function renderMe() {
   const t = tierOf(r);
   $("meTier").textContent = t[1]; $("meTier").style.setProperty("--tc", t[2]);
   $("meRating").textContent = r;
+  if (mode === "online") renderBars();
   $("stW").textContent = profile.wins || 0; $("stD").textContent = profile.draws || 0; $("stL").textContent = profile.losses || 0;
 }
 
@@ -691,7 +693,7 @@ function render() {
     if (selected === sq) cls += " sel";
     if (checkSq === sq) cls += " check";
     if (targets.has(sq)) cls += " hint" + (p || targets.get(sq).flags.includes("e") ? " cap" : "");
-    html += `<div class="${cls}" data-sq="${sq}" role="button" aria-label="${sq}${p ? " " + (p.color === "w" ? "weißer" : "schwarzer") + " " + TNAME[p.type] : ""}">`;
+    html += `<div class="${cls}" data-sq="${sq}" role="button" aria-label="${sq}${p ? " " + (p.color === "w" ? (p.type === "q" ? "weiße" : "weißer") : (p.type === "q" ? "schwarze" : "schwarzer")) + " " + TNAME[p.type] : ""}">`;
     if (p) html += `<img src="${PIECE(p.color, p.type)}" alt="">`;
     if (j === 0) html += `<span class="coord r">${8 - r}</span>`;
     if (i === 7) html += `<span class="coord f">${"abcdefgh"[c]}</span>`;
@@ -753,7 +755,7 @@ function renderMoves() {
   let s = "";
   for (let i = 0; i < h.length; i++) {
     if (i % 2 === 0) s += `<span class="n">${i / 2 + 1}.</span>`;
-    s += `<span class="mv">${esc(h[i])}</span>`;
+    s += `<span class="mv">${esc(h[i].replace(/[QRBN]/g, c => ({ Q: "D", R: "T", B: "L", N: "S" }[c])))}</span>`;
   }
   $("moves").innerHTML = s; $("moves").scrollTop = 1e9;
 }
@@ -920,8 +922,9 @@ function finish(res) {
         <button class="btn" id="rClose">Brett ansehen</button>
       </div>
     </div>`;
-  $("result").classList.remove("hidden");
-  $("rClose").onclick = () => $("result").classList.add("hidden");
+  $("result").classList.remove("hidden"); $("resultVeil").classList.remove("hidden");
+  $("rClose").onclick = () => ($("result").classList.add("hidden"), $("resultVeil").classList.add("hidden"));
+  $("result").onclick = e => { if (e.target === $("result")) $("rClose").click(); };
   $("rRematch").onclick = rematch;
   $("ctrl").classList.add("hidden"); $("ctrlEnd").classList.remove("hidden");
   $("drawBar").classList.add("hidden");
@@ -983,7 +986,7 @@ function rainMilk() {
 // ================= local game =================
 function resetBoard() {
   chess.reset(); selected = null; lastMove = null; gameOver = false; game.resultText = "";
-  $("result").classList.add("hidden");
+  ($("result").classList.add("hidden"), $("resultVeil").classList.add("hidden"));
   $("ctrl").classList.remove("hidden"); $("ctrlEnd").classList.add("hidden");
   $("btnDraw").disabled = false; $("btnResign").disabled = false;
 }
@@ -1048,7 +1051,7 @@ function leaveGame(silent) {
   for (const off of game.roundOffs.splice(0)) off();
   Object.assign(game, { code: null, ref: null, round: -1, data: null, both: false, oppId: null, oppStatus: null, oppProfile: null, rated: null });
   mode = null; gameOver = false;
-  $("result").classList.add("hidden");
+  ($("result").classList.add("hidden"), $("resultVeil").classList.add("hidden"));
   $("chatlog").innerHTML = "";
   if (!silent) { history.replaceState(null, "", location.pathname); show("scrHome"); loadLeaderboard(); }
 }
