@@ -236,9 +236,9 @@
   #toast {
     position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%) translateY(140%);
     background: var(--ink); color: #fff; padding: 12px 18px; border-radius: 12px; font-weight: 800; z-index: 60;
-    transition: transform .25s; max-width: 92vw; text-align: center;
+    transition: transform .25s, visibility .25s; max-width: 92vw; text-align: center; visibility: hidden;
   }
-  #toast.show { transform: translateX(-50%) translateY(0); }
+  #toast.show { transform: translateX(-50%) translateY(0); visibility: visible; }
   #invitePop {
     position: fixed; left: 50%; top: calc(12px + env(safe-area-inset-top)); transform: translateX(-50%); z-index: 55;
     width: min(420px, 94vw); display: flex; gap: 10px; align-items: center; background: #FFE3EA;
@@ -393,6 +393,8 @@ const TIERS = [
   [1700, "Käsemeister", "#F7A541"],
 ];
 const AV_COLORS = ["#1E4FD8", "#2F9E44", "#E8590C", "#C2255C", "#7048E8", "#0C8599", "#161616"];
+// Profiles, friends etc. live under games/_hof so the existing database rules (games/$code) cover them.
+const HOF = "games/_hof/";
 const NAME_RE = /^[A-Za-z0-9ÄÖÜäöüß_-]{3,16}$/;
 
 const $ = id => document.getElementById(id);
@@ -441,9 +443,9 @@ async function createProfile() {
   $("btnCreate").disabled = true;
   try {
     const uid = randId(16);
-    const res = await db.ref("names/" + name.toLowerCase()).transaction(cur => cur ? undefined : uid);
+    const res = await db.ref(HOF + "names/" + name.toLowerCase()).transaction(cur => cur ? undefined : uid);
     if (!res.committed) { $("setupErr").textContent = "Diesen Namen gibt es schon. Nimm einen anderen."; return; }
-    await db.ref("players/" + uid).set({ name, rating: START_RATING, games: 0, wins: 0, losses: 0, draws: 0, created: TS });
+    await db.ref(HOF + "players/" + uid).set({ name, rating: START_RATING, games: 0, wins: 0, losses: 0, draws: 0, created: TS });
     ls.set("rc_uid", uid);
     startSession(uid);
   } catch (e) {
@@ -455,7 +457,7 @@ async function login() {
   const code = $("loginInput").value.trim();
   $("setupErr").textContent = "";
   if (!/^[a-z0-9]{8,24}$/.test(code)) { $("setupErr").textContent = "Der Login-Code besteht aus Kleinbuchstaben und Zahlen."; return; }
-  const s = await db.ref("players/" + code).get();
+  const s = await db.ref(HOF + "players/" + code).get();
   if (!s.exists()) { $("setupErr").textContent = "Zu diesem Code gibt es kein Profil."; return; }
   ls.set("rc_uid", code);
   startSession(code);
@@ -466,7 +468,7 @@ function listen(ref, ev, fn) { ref.on(ev, fn); subs.push(() => ref.off(ev, fn));
 function startSession(uid) {
   me = uid;
   let first = true;
-  listen(db.ref("players/" + uid), "value", s => {
+  listen(db.ref(HOF + "players/" + uid), "value", s => {
     profile = s.val();
     if (!profile) { logout(); return; }
     renderMe();
@@ -474,14 +476,14 @@ function startSession(uid) {
   });
   listen(db.ref(".info/connected"), "value", s => {
     if (s.val() === true) {
-      const st = db.ref("status/" + uid);
+      const st = db.ref(HOF + "status/" + uid);
       st.onDisconnect().set({ online: false, last: TS });
       st.set({ online: true, last: TS });
     }
   });
-  listen(db.ref("players/" + uid + "/friends"), "value", s => syncFriends(Object.keys(s.val() || {})));
-  listen(db.ref("requests/" + uid), "value", s => { requests = s.val() || {}; renderRequests(); });
-  listen(db.ref("invites/" + uid), "value", s => { invites = s.val() || {}; renderInvites(); });
+  listen(db.ref(HOF + "players/" + uid + "/friends"), "value", s => syncFriends(Object.keys(s.val() || {})));
+  listen(db.ref(HOF + "requests/" + uid), "value", s => { requests = s.val() || {}; renderRequests(); });
+  listen(db.ref(HOF + "invites/" + uid), "value", s => { invites = s.val() || {}; renderInvites(); });
 }
 
 function logout() {
@@ -520,19 +522,19 @@ function openProfileModal() {
   $("mCopy").onclick = async () => { try { await navigator.clipboard.writeText(me); toast("Login-Code kopiert"); } catch { toast("Kopieren ging nicht. Markier den Code und kopier ihn selbst."); } };
   $("mLogout").onclick = () => {
     if (!confirm("Abmelden? Ohne deinen Login-Code kommst du nicht mehr in dieses Profil.")) return;
-    m.classList.add("hidden"); db.ref("status/" + me).set({ online: false, last: TS }); logout();
+    m.classList.add("hidden"); db.ref(HOF + "status/" + me).set({ online: false, last: TS }); logout();
   };
   $("mDelete").onclick = async () => {
     if (!confirm("Profil, Rating und Freunde endgültig löschen? Das lässt sich nicht rückgängig machen.")) return;
     const upd = {
-      ["players/" + me]: null, ["names/" + profile.name.toLowerCase()]: null,
-      ["status/" + me]: null, ["requests/" + me]: null, ["invites/" + me]: null,
+      [HOF + "players/" + me]: null, [HOF + "names/" + profile.name.toLowerCase()]: null,
+      [HOF + "status/" + me]: null, [HOF + "requests/" + me]: null, [HOF + "invites/" + me]: null,
     };
-    for (const f of Object.keys(profile.friends || {})) upd[`players/${f}/friends/${me}`] = null;
+    for (const f of Object.keys(profile.friends || {})) upd[HOF + `players/${f}/friends/${me}`] = null;
     const uid = me;
     m.classList.add("hidden");
     for (const off of subs.splice(0)) off();
-    await db.ref("status/" + uid).onDisconnect().cancel();
+    await db.ref(HOF + "status/" + uid).onDisconnect().cancel();
     await db.ref().update(upd);
     logout();
     toast("Profil gelöscht");
@@ -549,7 +551,7 @@ function syncFriends(ids) {
   }
   for (const id of ids) if (!friendSubs[id]) {
     friendData[id] = {};
-    const pr = db.ref("players/" + id), st = db.ref("status/" + id);
+    const pr = db.ref(HOF + "players/" + id), st = db.ref(HOF + "status/" + id);
     const fp = s => { friendData[id].p = s.val(); renderFriends(); };
     const fs = s => { friendData[id].s = s.val(); renderFriends(); };
     pr.on("value", fp); st.on("value", fs);
@@ -612,42 +614,42 @@ const seenInvites = new Set();
 async function addFriend() {
   const name = $("friendInput").value.trim();
   if (!NAME_RE.test(name)) { toast("Den Namen gibt es so nicht."); return; }
-  const s = await db.ref("names/" + name.toLowerCase()).get();
+  const s = await db.ref(HOF + "names/" + name.toLowerCase()).get();
   if (!s.exists()) { toast(`Niemand heißt „${name}“.`); return; }
   const fid = s.val();
   if (fid === me) { toast("Dich selbst hast du schon 🐄"); return; }
   if (profile.friends && profile.friends[fid]) { toast("Ist schon in deiner Herde."); return; }
   if (requests[fid]) { await acceptRequest(fid); return; }
-  await db.ref(`requests/${fid}/${me}`).set({ name: profile.name, t: TS });
+  await db.ref(HOF + `requests/${fid}/${me}`).set({ name: profile.name, t: TS });
   $("friendInput").value = "";
   toast(`Anfrage an ${name} geschickt`);
 }
 async function acceptRequest(fid) {
-  await db.ref().update({ [`players/${me}/friends/${fid}`]: true, [`players/${fid}/friends/${me}`]: true, [`requests/${me}/${fid}`]: null });
+  await db.ref().update({ [HOF + `players/${me}/friends/${fid}`]: true, [HOF + `players/${fid}/friends/${me}`]: true, [HOF + `requests/${me}/${fid}`]: null });
   toast("Neue Kuh in der Herde!");
 }
 async function removeFriend(fid) {
   const n = friendData[fid]?.p?.name || "Freund";
   if (!confirm(`${n} aus deiner Herde entfernen?`)) return;
-  await db.ref().update({ [`players/${me}/friends/${fid}`]: null, [`players/${fid}/friends/${me}`]: null });
+  await db.ref().update({ [HOF + `players/${me}/friends/${fid}`]: null, [HOF + `players/${fid}/friends/${me}`]: null });
 }
 
 document.addEventListener("click", async e => {
   const b = e.target.closest("button"); if (!b) return;
   const d = b.dataset;
   if (d.acc) acceptRequest(d.acc);
-  else if (d.dec) db.ref(`requests/${me}/${d.dec}`).remove();
+  else if (d.dec) db.ref(HOF + `requests/${me}/${d.dec}`).remove();
   else if (d.rm) removeFriend(d.rm);
   else if (d.ch) challenge(d.ch);
-  else if (d.inv) { $("invitePop").classList.add("hidden"); db.ref(`invites/${me}/${d.inv}`).remove(); join(d.inv); }
-  else if (d.invx) db.ref(`invites/${me}/${d.invx}`).remove();
+  else if (d.inv) { $("invitePop").classList.add("hidden"); db.ref(HOF + `invites/${me}/${d.inv}`).remove(); join(d.inv); }
+  else if (d.invx) db.ref(HOF + `invites/${me}/${d.invx}`).remove();
   else if (d.popx) $("invitePop").classList.add("hidden");
 });
 
 // ================= leaderboard =================
 async function loadLeaderboard() {
   try {
-    const s = await db.ref("players").orderByChild("rating").limitToLast(15).get();
+    const s = await db.ref(HOF + "players").orderByChild("rating").limitToLast(15).get();
     const rows = [];
     s.forEach(c => { rows.push({ id: c.key, ...c.val() }); });
     rows.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
@@ -952,7 +954,7 @@ async function applyRating(res) {
   const plies = res.plies ?? chess.history().length;
   const ref = game.ref.child(`rounds/${r}/rated`);
   if (plies < 2) { ref.transaction(cur => cur ? undefined : { unrated: true }); return; }
-  const [hs, gs] = await Promise.all([db.ref(`players/${g.host}/rating`).get(), db.ref(`players/${g.guest}/rating`).get()]);
+  const [hs, gs] = await Promise.all([db.ref(HOF + `players/${g.host}/rating`).get(), db.ref(HOF + `players/${g.guest}/rating`).get()]);
   const hr = hs.val() ?? START_RATING, gr = gs.val() ?? START_RATING;
   const hostColor = r % 2 === 0 ? "w" : "b";
   const winner = res.winner || null;
@@ -964,9 +966,9 @@ async function applyRating(res) {
   const hk = hScore === 1 ? "wins" : hScore === 0 ? "losses" : "draws";
   const gk = hScore === 1 ? "losses" : hScore === 0 ? "wins" : "draws";
   await db.ref().update({
-    [`players/${g.host}/rating`]: inc(hd), [`players/${g.guest}/rating`]: inc(gd),
-    [`players/${g.host}/games`]: inc(1), [`players/${g.guest}/games`]: inc(1),
-    [`players/${g.host}/${hk}`]: inc(1), [`players/${g.guest}/${gk}`]: inc(1),
+    [HOF + `players/${g.host}/rating`]: inc(hd), [HOF + `players/${g.guest}/rating`]: inc(gd),
+    [HOF + `players/${g.host}/games`]: inc(1), [HOF + `players/${g.guest}/games`]: inc(1),
+    [HOF + `players/${g.host}/${hk}`]: inc(1), [HOF + `players/${g.guest}/${gk}`]: inc(1),
   });
 }
 
@@ -1023,7 +1025,7 @@ async function hostGame() {
 async function challenge(fid) {
   try {
     const code = await createGame(fid);
-    await db.ref(`invites/${fid}/${code}`).set({ from: me, name: profile.name, t: TS });
+    await db.ref(HOF + `invites/${fid}/${code}`).set({ from: me, name: profile.name, t: TS });
     enterGame(code, true);
     toast(`Herausforderung an ${friendData[fid]?.p?.name || "deinen Freund"} geschickt`);
   } catch (e) { toast("Herausfordern ging nicht: " + e.message); }
@@ -1042,7 +1044,7 @@ async function join(raw) {
     const res = await db.ref(`games/${c}/guest`).transaction(cur => (!cur || cur === me) ? me : undefined);
     if (!res.committed) { toast("In diesem Spiel sitzen schon zwei."); return; }
     await db.ref(`games/${c}/guestName`).set(profile.name);
-    db.ref(`invites/${me}/${c}`).remove();
+    db.ref(HOF + `invites/${me}/${c}`).remove();
     enterGame(c, false);
   } catch (e) { toast("Beitreten ging nicht: " + e.message); }
 }
@@ -1092,7 +1094,7 @@ function enterGame(code, host) {
 
 function watchOpponent(id) {
   game.oppId = id;
-  const st = db.ref("status/" + id), pr = db.ref("players/" + id);
+  const st = db.ref(HOF + "status/" + id), pr = db.ref(HOF + "players/" + id);
   const fs = s => { game.oppStatus = s.val(); renderBars(); };
   const fp = s => { game.oppProfile = s.val(); renderBars(); };
   st.on("value", fs); pr.on("value", fp);
