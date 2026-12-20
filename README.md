@@ -1,32 +1,28 @@
-# Rohmilch Chess ♞
+# Rohmilch Chess 🐄
 
-Schach im Browser – online mit Freunden oder lokal auf einem Gerät.
+Schach im Browser für dich und deine Freunde – mit Rating, Freundesliste und Milch.
 
-## Spielen
-1. **Online-Spiel erstellen** klicken
-2. Code oder Link an deinen Freund schicken
-3. Sobald er beitritt, geht's los (der Ersteller spielt Weiß)
+## Was es kann
+- **Profil** mit Namen und Rating (Start: 1000, Elo mit K=32)
+- **Ränge:** Magermilch → Vollmilch → Rohmilch (1100) → Sahne (1300) → Butter (1500) → Käsemeister (1700)
+- **Deine Herde:** Freunde über ihren Namen hinzufügen, sehen wer online ist, direkt herausfordern
+- **Spiel per Code oder Link**, Revanche mit Farbtausch, Remis anbieten, Aufgeben, Chat
+- **Sieg-Bildschirm** mit Milchregen und Rating-Änderung
+- **Rangliste** aller Spieler
+- Züge per Antippen oder Ziehen, deutsche Notation (D, T, L, S)
+- **Zu zweit an einem Gerät** (ohne Wertung)
 
-Bei „Neue Partie" werden die Farben getauscht. Es gibt einen Chat.
-Wer die Seite neu lädt, landet wieder in derselben Partie.
+Partien zählen fürs Rating ab 2 Zügen.
 
-## Firebase einrichten (einmalig)
-1. https://console.firebase.google.com → **Projekt hinzufügen** (Google Analytics kannst du ausschalten)
-2. Links **Build → Realtime Database → Datenbank erstellen** → Standort *europe-west1* → **Im Testmodus starten**
-3. Im Tab **Regeln** diese Regeln einfügen und **Veröffentlichen**:
-   ```json
-   {
-     "rules": {
-       "games": {
-         "$code": { ".read": true, ".write": true }
-       }
-     }
-   }
-   ```
-4. Zahnrad → **Projekteinstellungen** → unten bei „Meine Apps“ das **</>**-Symbol (Web-App) → Name eingeben → registrieren
-5. Den angezeigten `firebaseConfig`-Block in **firebase-config.js** einfügen (Datei auf GitHub öffnen → Stift-Symbol → ersetzen → Commit)
+## Anmelden auf einem anderen Gerät
+Profil (oben rechts) → Login-Code kopieren → auf dem anderen Gerät „Ich habe schon ein Profil“.
 
 ## Technik
 - `index.html` – das ganze Spiel
+- `firebase-config.js` – Firebase-Zugangsdaten (nicht geheim)
 - Regeln: [chess.js](https://github.com/jhlywa/chess.js)
-- Online: Firebase Realtime Database
+- Figuren: [cburnett](https://github.com/lichess-org/lila/tree/master/public/piece/cburnett) von Colin M.L. Burnett (CC BY-SA 3.0)
+- Online: Firebase Realtime Database. Alle Daten liegen unter `games/`, die bestehenden Regeln reichen:
+  ```json
+  { "rules": { "games": { "$code": { ".read": true, ".write": true } } } }
+  ```
