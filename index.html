@@ -176,7 +176,7 @@
   .coord { position: absolute; font-size: 10px; font-size: 2.3cqw; font-weight: 900; pointer-events: none; }
   .coord.r { left: 3px; top: 2px; } .coord.f { right: 4px; bottom: 1px; }
   .sq.l .coord { color: var(--blue); } .sq.d .coord { color: #fff; }
-  .ghost { position: fixed; pointer-events: none; z-index: 50; transform: translate(-50%, -60%); filter: drop-shadow(0 6px 4px rgba(0,0,0,.3)); }
+  .dragghost { position: fixed; pointer-events: none; z-index: 50; transform: translate(-50%, -60%); filter: drop-shadow(0 6px 4px rgba(0,0,0,.3)); }
 
   .side { width: min(100%, 560px); display: flex; flex-direction: column; gap: 14px; }
   .status { font-family: "Bagel Fat One"; font-size: 1.3rem; text-align: center; padding: 12px; }
@@ -649,10 +649,10 @@ document.addEventListener("click", async e => {
 // ================= leaderboard =================
 async function loadLeaderboard() {
   try {
-    const s = await db.ref(HOF + "players").orderByChild("rating").limitToLast(15).get();
+    const s = await db.ref(HOF + "players").get();
     const rows = [];
     s.forEach(c => { rows.push({ id: c.key, ...c.val() }); });
-    rows.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+    rows.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0)); rows.splice(15);
     $("leaderboard").innerHTML = rows.length ? rows.map((p, i) => `<div class="item ${p.id === me ? "mine" : ""}">
         <div class="rank">${i + 1}</div>${avHtml(p.id, p.name)}
         <div class="who"><b>${esc(p.name)}</b><span>${p.games || 0} Spiele</span></div>
@@ -816,7 +816,7 @@ boardEl.addEventListener("pointermove", e => {
     const p = chess.get(drag.sq);
     const size = boardEl.clientWidth / 8 * 1.1;
     const g = document.createElement("img");
-    g.src = PIECE(p.color, p.type); g.className = "ghost"; g.style.width = g.style.height = size + "px";
+    g.src = PIECE(p.color, p.type); g.className = "dragghost"; g.style.width = g.style.height = size + "px";
     document.body.appendChild(g); drag.ghost = g;
     boardEl.querySelector(`[data-sq="${drag.sq}"]`)?.classList.add("dragging");
   }
